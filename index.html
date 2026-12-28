@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="tr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>BIST Grafik</title>
+<meta name="claude:search" content="BIST hisseleri için sade grafik aracı. CSV yüklenir; mum grafiği üzerinde trend, destek/direnç, yatay, dikey ve Fibonacci çizilir. MA 21, MA 50 ve hacim gösterir. TradingView benzeri.">
+<style>
+:root{--bg:#f7f9fb;--ink:#17202b;--mut:#68768a;--line:#dde3eb;--up:#0f8a6c;--down:#c8384f;--a:#2457d6;--b:#d07a00;color-scheme:light;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#141b25;--ink:#e3e9f1;--mut:#8d9bb0;--line:#28323f;--up:#2fbf98;--down:#f0647a;--a:#6f97ff;--b:#f0a53a;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#141b25;--ink:#e3e9f1;--mut:#8d9bb0;--line:#28323f;--up:#2fbf98;--down:#f0647a;--a:#6f97ff;--b:#f0a53a;color-scheme:dark}
+*{box-sizing:border-box}html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:14px system-ui,sans-serif;display:flex;flex-direction:column}
+nav{display:flex;gap:6px;padding:6px 8px;overflow-x:auto;flex:none;border-bottom:1px solid var(--line)}
+button,label{font:inherit;color:var(--ink);background:none;border:1px solid var(--line);border-radius:6px;padding:8px 10px;white-space:nowrap;cursor:pointer}
+button[aria-pressed=true]{background:var(--a);border-color:var(--a);color:var(--bg)}
+#info{padding:4px 8px;color:var(--mut);font-size:12px;min-height:38px}
+canvas{flex:1;width:100%;min-height:0;touch-action:none}
+input[type=file]{display:none}
+#sym{font:inherit;width:9em;flex:none;color:var(--ink);background:none;border:1px solid var(--line);border-radius:6px;padding:8px}
+</style></head><body>
+<nav>
+<input id="sym" list="liste" placeholder="Hisse kodu" aria-label="Hisse kodu"><datalist id="liste"></datalist>
+<label>CSV yükle<input id="file" type="file" accept=".csv,.txt"></label>
+<button id="m21" aria-pressed="true">MA 21</button><button id="m50" aria-pressed="true">MA 50</button><button id="vol" aria-pressed="true">Hacim + Ort. 20</button>
+<button id="del">Seçileni sil</button><button id="clr">Tümünü sil</button>
+</nav>
+<nav id="tools"></nav>
+<div id="info"></div>
+<canvas id="c" aria-label="Fiyat grafiği"></canvas>
+<script>
+const $=id=>document.getElementById(id),cv=$('c'),g=cv.getContext('2d');
+const TOOLS={sel:['İmleç','Sürükleyerek kaydır. Çizgiye dokunup seç, taşı veya sil.'],trend:['Trend','Başlangıç ve bitiş noktasına dokun.'],sr:['Destek/direnç','Seviyeye dokun.'],h:['Yatay çizgi','Fiyata dokun.'],v:['Dikey çizgi','Tarihe dokun.'],fib:['Fibonacci','Önce hareketin başına, sonra sonuna dokun.']};
+let D=[],name='Örnek veri',draws=[],tool='sel',sel=null,pend=null,cur=null,n=90,end=0,W,H,lo,hi,msg='';
+const on={m21:1,m50:1,vol:1},R=56,AX=20;
+function sample(){let p=100,s=7,r=()=>(s=s*16807%2147483647)/2147483647,d=new Date(2026,0,2),a=[];while(a.length<240){if(d.getDay()%6){const o=p,c=o*(1+(r()-.48)*.045);a.push({t:d.toISOString().slice(0,10),o,c,h:Math.max(o,c)*(1+r()*.015),l:Math.min(o,c)*(1-r()*.015),v:2e6+r()*8e6});p=c}d.setDate(d.getDate()+1)}return a}
+function parse(text){
+const L=text.replace(/^\uFEFF/,'').trim().split(/\r?\n/);
+const sep=[';','\t',','].find(s=>L[0].includes(s));
+const split=l=>(l.match(new RegExp('("[^"]*"|[^'+sep+']*)('+sep+'|$)','g'))||[]).map(x=>x.replace(new RegExp(sep+'$'),'').replace(/^"|"$/g,'').trim());
+const head=split(L[0]).map(x=>x.toLocaleLowerCase('tr'));
+const col=(...k)=>head.findIndex(h=>k.some(x=>h.startsWith(x)));
+const i={t:col('tarih','date'),o:col('açılış','acilis','open'),h:col('yüksek','yuksek','high'),l:col('düşük','dusuk','low'),c:col('kapanış','kapanis','şimdi','close'),v:col('hac','vol')};
+if([i.t,i.o,i.h,i.l,i.c].includes(-1))throw 0;
+const tr=head[i.t]==='tarih';
+const num=x=>{x=String(x||'').replace(/\s/g,'');const m=x.match(/(mr|mn|[kmb])$/i),k=m?{k:1e3,m:1e6,mn:1e6,b:1e9,mr:1e9}[m[0].toLowerCase()]:1;if(m)x=x.slice(0,-m[0].length);
+const comma=x.includes(',')&&x.includes('.')?x.lastIndexOf(',')>x.lastIndexOf('.'):tr;
+x=comma?x.replace(/\./g,'').replace(',','.'):x.replace(/,/g,'');return x?+x*k:NaN};
+const date=x=>{const m=x.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})/);return m?m[3]+'-'+m[2].padStart(2,'0')+'-'+m[1].padStart(2,'0'):x.slice(0,10)};
+const a=L.slice(1).map(split).map(f=>({t:date(f[i.t]||''),o:num(f[i.o]),h:num(f[i.h]),l:num(f[i.l]),c:num(f[i.c]),v:num(f[i.v])||0})).filter(b=>/^\d{4}-/.test(b.t)&&[b.o,b.h,b.l,b.c].every(v=>v>0)).sort((a,b)=>a.t<b.t?-1:1);
+if(!a.length)throw 0;return a}
+const key=()=>'bg:'+name;
+const save=()=>{try{localStorage.setItem(key(),JSON.stringify(draws))}catch(e){}};
+function load(){draws=[];try{draws=JSON.parse(localStorage.getItem(key()))||[]}catch(e){}sel=pend=null;end=D.length+4;draw()}
+const PW=()=>W-R,PH=()=>H-AX,step=()=>PW()/n;
+const X=i=>(i-(end-n)+.5)*step(),I=x=>x/step()+end-n-.5;
+const main=()=>PH()*(on.vol?.8:1);
+const Y=p=>(hi-p)/(hi-lo)*main(),P=y=>hi-y/main()*(hi-lo);
+// çizim noktaları tarih + ileri mum sayısı olarak saklanır
+const pt=(x,y)=>{const i=Math.round(I(x)),k=Math.max(0,Math.min(D.length-1,i));return{t:D[k].t,d:i-k,p:P(y)}};
+const idx=q=>{let a=0,b=D.length-1;while(a<b){const m=a+b>>1;D[m].t<q.t?a=m+1:b=m}return a+q.d};
+const XY=q=>[X(idx(q)),Y(q.p)];
+const FIB=[0,.236,.382,.5,.618,.786,1];
+function segs(d){const[a,b]=d.q.map(XY),w=PW();
+if(d.k==='trend')return[[...a,...b]];
+if(d.k==='v')return[[a[0],0,a[0],PH()]];
+if(d.k==='fib')return FIB.map(f=>{const p=d.q[1].p+(d.q[0].p-d.q[1].p)*f,y=Y(p);return[Math.min(a[0],b[0]),y,w,y,f,p]});
+return[[0,a[1],w,a[1]]]}
+function css(v){return getComputedStyle(document.documentElement).getPropertyValue(v)}
+function line(x1,y1,x2,y2){g.beginPath();g.moveTo(x1,y1);g.lineTo(x2,y2);g.stroke()}
+const fmt=v=>v.toLocaleString('tr-TR',{maximumFractionDigits:2,minimumFractionDigits:2});
+const day=t=>t.split('-').reverse().join('.');
+function draw(){
+const r=devicePixelRatio||1;W=cv.clientWidth;H=cv.clientHeight;cv.width=W*r;cv.height=H*r;g.setTransform(r,0,0,r,0,0);
+const a=Math.max(0,Math.floor(end-n)),b=Math.min(D.length,Math.ceil(end)),V=D.slice(a,b);
+lo=Math.min(...V.map(x=>x.l));hi=Math.max(...V.map(x=>x.h));const pad=(hi-lo)*.08||1;lo-=pad;hi+=pad;
+const C={};['ink','mut','line','up','down','a','b','bg'].forEach(k=>C[k]=css('--'+k));
+g.font='11px system-ui';g.lineWidth=1;g.textBaseline='middle';
+for(let k=1;k<6;k++){const y=main()*k/6;g.strokeStyle=C.line;line(0,y,PW(),y);g.fillStyle=C.mut;g.fillText(fmt(P(y)),PW()+4,y)}
+const every=Math.ceil(80/step());
+g.save();g.beginPath();g.rect(0,0,PW(),PH());g.clip();
+const mv=Math.max(...V.map(x=>x.v))||1,w=Math.max(1,step()*.65);
+V.forEach((x,j)=>{const i=a+j,cx=X(i);g.fillStyle=g.strokeStyle=x.c>=x.o?C.up:C.down;line(cx,Y(x.h),cx,Y(x.l));g.fillRect(cx-w/2,Y(Math.max(x.o,x.c)),w,Math.max(1,Math.abs(Y(x.o)-Y(x.c))));
+if(on.vol){const h=x.v/mv*PH()*.18;g.globalAlpha=.55;g.fillRect(cx-w/2,PH()-h,w,h);g.globalAlpha=1}});
+if(on.vol){let s=0;g.strokeStyle=C.ink;g.lineWidth=1.4;g.beginPath();D.forEach((x,i)=>{s+=x.v;if(i>=20)s-=D[i-20].v;if(i>=19)g[i===19?'moveTo':'lineTo'](X(i),PH()-s/20/mv*PH()*.18)});g.stroke()}
+[[21,'m21',C.a],[50,'m50',C.b]].forEach(([p,k,col])=>{if(!on[k])return;let s=0;g.strokeStyle=col;g.lineWidth=1.6;g.beginPath();D.forEach((x,i)=>{s+=x.c;if(i>=p)s-=D[i-p].c;if(i>=p-1)g[i===p-1?'moveTo':'lineTo'](X(i),Y(s/p))});g.stroke()});
+const last=D[D.length-1].c;
+draws.concat(pend&&cur?[{k:pend.k,q:[pend.q,pt(...cur)]}]:[]).forEach(d=>{
+const col=d.k==='sr'?(d.q[0].p<=last?C.up:C.down):C.ink;g.strokeStyle=g.fillStyle=col;g.lineWidth=d===sel?3:d.k==='sr'?2:1.2;
+segs(d).forEach(s=>{line(s[0],s[1],s[2],s[3]);if(d.k==='fib'){g.textAlign='right';g.fillText((s[4]*100).toFixed(1)+'%  '+fmt(s[5]),PW()-4,s[1]-7);g.textAlign='left'}});
+if(d.k==='sr'){g.textAlign='right';g.fillText((d.q[0].p<=last?'Destek ':'Direnç ')+fmt(d.q[0].p),PW()-4,Y(d.q[0].p)-8);g.textAlign='left'}
+if(d===sel)d.q.forEach(q=>{const[x,y]=XY(q);g.beginPath();g.arc(x,d.k==='v'?PH()/2:y,6,0,7);g.fill()})});
+g.restore();
+for(let i=a;i<b;i++)if(i%every===0){g.fillStyle=C.mut;g.fillText(day(D[i].t),X(i)-28,H-10)}
+g.fillStyle=last>=D[D.length-1].o?C.up:C.down;g.fillRect(PW(),Y(last)-9,R,18);g.fillStyle=C.bg;g.fillText(fmt(last),PW()+4,Y(last));
+const h=cur?D[Math.max(0,Math.min(D.length-1,Math.round(I(cur[0]))))]:D[D.length-1];
+$('info').textContent=`${name} · ${day(h.t)} · A ${fmt(h.o)} Y ${fmt(h.h)} D ${fmt(h.l)} K ${fmt(h.c)} · ${msg||TOOLS[tool][1]}`}
+function setTool(k){tool=k;pend=null;sel=null;msg='';[...$('tools').children].forEach(x=>x.setAttribute('aria-pressed',x.dataset.k===k));draw()}
+for(const k in TOOLS){const x=document.createElement('button');x.textContent=TOOLS[k][0];x.dataset.k=k;x.onclick=()=>setTool(k);$('tools').append(x)}
+function dist(x,y,[x1,y1,x2,y2]){const dx=x2-x1,dy=y2-y1,t=Math.max(0,Math.min(1,((x-x1)*dx+(y-y1)*dy)/(dx*dx+dy*dy||1)));return Math.hypot(x-x1-t*dx,y-y1-t*dy)}
+const ptr=new Map();let drag=null,pinch=null;
+const pos=e=>[e.offsetX,e.offsetY];
+const zoom=(f,x)=>{const i=I(x),m=Math.max(20,Math.min(400,n*f));end=i+.5-x/PW()*m+m;n=m;clamp()};
+const clamp=()=>end=Math.max(10,Math.min(D.length+n*.6,end));
+cv.onpointerdown=e=>{cv.setPointerCapture(e.pointerId);const[x,y]=pos(e);ptr.set(e.pointerId,[x,y]);msg='';
+if(ptr.size===2){const[p,q]=[...ptr.values()];pinch=Math.hypot(p[0]-q[0],p[1]-q[1]);drag=null;return}
+drag={x,y,end,moved:0};
+if(tool==='sel'){const tol=e.pointerType==='touch'?18:8;
+const handle=sel?sel.q.findIndex(q=>{const[a,b]=XY(q);return Math.hypot(a-x,(sel.k==='v'?PH()/2:b)-y)<tol+4}):-1;
+if(handle<0)sel=[...draws].reverse().find(d=>segs(d).some(s=>dist(x,y,s)<tol))||null;
+if(sel){drag.h=handle;drag.q=sel.q.map(q=>({i:idx(q),p:q.p}))}}
+cur=[x,y];draw()};
+cv.onpointermove=e=>{const[x,y]=pos(e);if(ptr.has(e.pointerId))ptr.set(e.pointerId,[x,y]);
+if(pinch&&ptr.size===2){const[p,q]=[...ptr.values()],d=Math.hypot(p[0]-q[0],p[1]-q[1]);if(d>10)zoom(pinch/d,(p[0]+q[0])/2);pinch=d;draw();return}
+cur=[x,y];
+if(drag){if(Math.hypot(x-drag.x,y-drag.y)>6)drag.moved=1;
+if(tool==='sel'&&drag.moved){if(sel){const di=Math.round((x-drag.x)/step()),dp=P(y)-P(drag.y);
+sel.q=drag.q.map((o,j)=>{if(drag.h>=0&&drag.h!==j)return sel.q[j];const q=pt(X(o.i+di),0);q.p=o.p+dp;return q})}
+else{end=drag.end-(x-drag.x)/step();clamp()}}}
+draw()};
+cv.onpointerup=cv.onpointercancel=e=>{ptr.delete(e.pointerId);if(pinch){if(!ptr.size)pinch=null;drag=null;return}
+if(!drag)return;const[x,y]=pos(e);
+if(e.type==='pointerup'&&tool!=='sel'&&x<PW()&&y<PH()){const q=pt(x,y);
+if(tool==='trend'||tool==='fib'){if(!pend)pend={k:tool,q};else{draws.push({k:tool,q:[pend.q,q]});pend=null;save()}}
+else{draws.push({k:tool,q:[q]});save()}}
+else if(sel&&drag.moved)save();
+drag=null;cur=[x,y];draw()};
+cv.onwheel=e=>{e.preventDefault();zoom(e.deltaY>0?1.12:.89,e.offsetX);draw()};
+['m21','m50','vol'].forEach(k=>$(k).onclick=()=>{on[k]^=1;$(k).setAttribute('aria-pressed',!!on[k]);draw()});
+const del=()=>{if(sel){draws=draws.filter(d=>d!==sel);sel=null;save()}else msg='Silmek için İmleç ile bir çizgi seç.';draw()};
+$('del').onclick=del;
+let arm;$('clr').onclick=()=>{const b=$('clr');if(!arm){b.textContent='Emin misin?';arm=setTimeout(()=>{arm=0;b.textContent='Tümünü sil'},3000);return}clearTimeout(arm);arm=0;b.textContent='Tümünü sil';draws=[];sel=pend=null;save();draw()};
+onkeydown=e=>{if(e.key==='Delete'||e.key==='Backspace')del();if(e.key==='Escape')setTool('sel')};
+$('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const buf=await f.arrayBuffer();let t=new TextDecoder().decode(buf);if(t.includes('\uFFFD'))t=new TextDecoder('windows-1254').decode(buf);D=parse(t);name=f.name.replace(/\.\w+$/,'');msg='';load()}catch(x){msg='Dosya okunamadı. Tarih, Açılış, Yüksek, Düşük, Kapanış sütunları gerekli.';draw()}e.target.value=''};
+D=sample();load();setTool('sel');
+async function hisse(s){try{const r=await fetch('data/'+s+'.csv',{cache:'no-cache'});if(!r.ok)throw 0;D=parse(await r.text());name=s;msg='';try{localStorage.setItem('son',s)}catch(e){}load()}catch(e){msg=s+' için veri bulunamadı.';draw()}}
+$('sym').onchange=e=>{const s=e.target.value.trim().toUpperCase();if(s){hisse(s);e.target.blur()}};
+$('sym').onkeydown=e=>e.stopPropagation();
+fetch('data/semboller.json',{cache:'no-cache'}).then(r=>r.json()).then(a=>{a.forEach(s=>$('liste').append(new Option(s,s)));let s='THYAO';try{s=localStorage.getItem('son')||s}catch(e){}$('sym').value=s;hisse(s)}).catch(()=>{});
+new ResizeObserver(draw).observe(cv);matchMedia('(prefers-color-scheme:dark)').onchange=draw;
+new MutationObserver(draw).observe(document.documentElement,{attributes:true});
+</script></body></html>
